@@ -1,0 +1,802 @@
+---
+title: "Geoprostorni modeli vođeni podacima"
+author: "Tatjana Pešić"
+date: "2023-05-10"
+output: html_document
+---
+
+# Uvod
+
+Predmet ove vežbe je kreiranje klasifikacionog modela za predviđanje pojave klizišta na osnovu trening podataka i atributa (derivata) digitalnog modela terena.
+
+Skup podataka pod nazivom 'landslides' sastoji se od tri objekta:
+  1.'landslides' Okvir podataka koji se sastoji od 1535 redova i 3         promenljive koji predstavlja tačke pokretanja klizišta na             području     Biološkog rezervata u San Francisku (RBSF) koji se       nalazi na          Andima u Južnom Ekvadoru. Promenljive su:              -'lslpts' tačka pokretanja klizišta (Bulov tip podataka)
+         -x i y Koordinate koordinatnog referentnog sistema UTM zone            17S
+  2.'dem' Digitalni model visina dat kao lista koja se sastoji od          zaglavlja i podataka
+  3.'study_area' SF-objekat koji predstavlja granice prirodnog             područja RBSF-a^1
+  
+^1 DEM:
+
+   Ungerechts, L. (2010): DEM 10m (triangulated from aerial photo -      b/w). Available online:                                  http://vhrz669.hrz.uni-marburg.de/tmf_respect/data_pre.do?citid=901
+
+   Jordan, E., Ungerechts, L., Caceres, B. Penafiel, A. and Francou,     B. (2005): Estimation by photogrammetry of the glacier recession on    the Cotopaxi Volcano (Ecuador) between 1956 and 1997. Hydrological    Sciences 50, 949-961.
+
+  Landslide Data:
+
+  Muenchow, J., Brenning, A., Richter, R. (2012): Geomorphic process    rates of landslides along a humidity gradient in the tropical Andes,   Geomorphology 139-140, 271-284. DOI: 10.1016/j.geomorph.2011.10.029.
+
+  Stoyan, R. (2000): Aktivitaet, Ursachen und Klassifikation der        Rutschungen in San Francisco/Suedecuador. Unpublished diploma         thesis, University of Erlangen-Nuremberg, Germany. 
+  
+# Opis modela 
+
+Modeli koji će se kreirati su KNN, Stablo odluke i Random Forest.
+
+K-Nearest Neighbors (KNN) je algoritam za nadgledano mašinsko učenje. Osnovna ideja KNN modela je da na osnovu sličnosti između podataka vrši predviđanja.Algoritam funkcioniše na sledeći način: kada mu se pruži novi ulazni podatak, on pronalazi k najbližih suseda iz trening skupa podataka i zatim izračunava klasu ili vrednost ciljne promenljive na osnovu najčešćih ili prosečnih vrednosti tih suseda.
+
+Stablo odluke je model mašinskog učenja koji se koristi za rešavanje problema klasifikacije i regresije. Predstavlja strukturu koja se sastoji od čvorova i grana, gde svaki čvor predstavlja testiranje određenog atributa, a grane se odnose na moguće vrednosti tog atributa. Odluke se donose na osnovu rezultata testiranja atributa, pri čemu se ulazni podaci kreću kroz stablo od korena do lista. Na kraju se dobija rezultat koji odgovara određenoj klasi ili vrednosti.
+
+Random Forest model sastoji se od više stabala odlučivanja, gde svako stablo odlučuje o rezultatu nezavisno od drugih stabala. Svako stablo se gradi na osnovu slučajno odabranih uzoraka podataka i slučajno odabranih karakteristika. Kada se izvrši predviđanje, svako stablo daje svoj rezultat, a konačni rezultat se dobija agregiranjem rezultata svih stabala.
+
+# Učitavanje podataka  
+
+Podaci se nalaze u okviru paketa "RSAGA" i mogu se učitati na sledeći način:
+
+```{r}
+#install.packages("vip")
+suppressPackageStartupMessages({
+  library(RSAGA)
+  library(tidyverse)
+  library(terra)
+  library(sf)
+  library(tidymodels)
+  library(kknn)
+  library(DT)
+  library(purrr)
+  library(viridis)
+  library(timetk)
+  library(ranger)
+  library(xgboost)
+  library(workflowsets)
+  library(ggpubr)
+  library(visdat)
+  library(rpart.plot)
+  library(kableExtra)
+  library(ranger)
+  library(doParallel)
+  library(vip)
+})
+```
+
+```{r}
+data("landslides", package = "RSAGA")
+```
+
+
+Podaci sadrže tri R objekta: `dem`, `landslides`, `study_area.` 
+Objekat `dem` je lista sa svim neophodnim informacijama za kreiranje rastera digitalnog modela terena, sa rezolucijom `res = `10, 10 (x, y)`
+
+```{r}
+str(dem)
+```
+Objekat `landslides` je `data frame` koji sadrži kolone `x, y, slspts`. Kolona `slspts` sadrži vrednosti TRUE i FALSE koje nam ukazuju koje tačke se nalaze na klizištu, a koje ne. 
+
+
+
+
+# 1. Zadatak
+
+Potrebno je kreirati klasu `SpatRaster` od podataka datih u objektu `dem`. Zatim je potrebno, koristeći funkcionalnosti paketa `terra` kreirati atribute (derivate) digitalnog modela terena `slope, aspect, TPI, TRI, TRIriley, TRIrmsd, roughness, flowdir`.
+
+
+```{r eval = FALSE}
+terra::rast(
+  crs = dem$header$proj4string,
+  xmin = dem$header$xllcorner,
+  xmax = dem$header$xllcorner + dem$header$ncols * dem$header$cellsize,
+  ymin = dem$header$yllcorner,
+  ymax = dem$header$yllcorner + dem$header$nrows * dem$header$cellsize,
+  res = c(10, 10)
+)
+```
+
+
+```{r}
+Rd.to.rast <- function(rd){
+    m = terra::rast(rd$data)
+    xmax = rd$header$xllcorner + rd$header$ncol*rd$header$cellsize
+    ymax = rd$header$yllcorner + rd$header$nrow*rd$header$cellsize
+    ext(m) = c(rd$header$xllcorner, xmax, rd$header$yllcorner, ymax)
+    terra::crs(m) <- rd$header$proj4string
+    m[m == rd$header$nodata_value] <- NA
+    m
+} #funkcija za konverziju RSAGA u terra
+
+dmt <- Rd.to.rast(dem)
+dmt_slope <- terrain(dmt, v="slope")
+dmt_aspect <- terrain(dmt, v="aspect")
+dmt_TPI <- terrain(dmt, v="TPI")
+dmt_TRI <- terrain(dmt, v="TRI")
+dmt_TRIriley <- terrain(dmt, v="TRIriley")
+dmt_TRIrmsd <- terrain(dmt, v="TRIrmsd")
+dmt_roughness <- terrain(dmt, v="roughness")
+dmt_flowdir <- terrain(dmt, v="flowdir")
+```
+
+
+
+# 2. Zadatak
+
+Kreirati `sf` klasu od objekta `landslides`.
+
+```{r}
+landslides_sf <- sf::st_as_sf(landslides, coords = c("x","y"), crs = crs(dmt))
+plot(dmt)
+plot(landslides_sf, add=TRUE)
+```
+
+
+
+# 3. Zadatak
+
+Uraditi ekstrakciju podataka digitalnog modela terena i ostalih atributa koji su kreirani u okviru Zadatka 1 sa tačkama iz Zadatka 2.
+
+
+```{r}
+dmt_ex <- extract(dmt, landslides_sf)
+dmt_slope_ex <- extract(dmt_slope, landslides_sf)
+dmt_aspect_ex <- extract(dmt_aspect, landslides_sf)
+dmt_TPI_ex <- extract(dmt_TPI, landslides_sf)
+dmt_TRI_ex <- extract(dmt_TRI, landslides_sf)
+dmt_TRIriley_ex <- extract(dmt_TRIriley, landslides_sf)
+dmt_TRIrmsd_ex <- extract(dmt_TRIrmsd, landslides_sf)
+dmt_roughness_ex <- extract(dmt_roughness, landslides_sf)
+dmt_flowdir_ex <- extract(dmt_flowdir, landslides_sf)
+
+
+lsl_points <- data.frame(
+  x = c(landslides$x),
+  y = c(landslides$y),
+  lsl_code = c(landslides$lslpts),
+  dmt = c(dmt_ex$lyr.1),
+  slope = c(dmt_slope_ex$slope),##nagib terena
+  aspect = c(dmt_aspect_ex$aspect),##orijentacija nagiba
+  TPI = c(dmt_TPI_ex$TPI),##topografski pozicioni indeks
+  TRI = c(dmt_TRI_ex$TRI),##indeks hrapavosti terena
+  TRIriley = c(dmt_TRIriley_ex$TRIriley),##indeks hrapavosti terena izračunat TRI Riley metodom
+  TRIrmsd = c(dmt_TRIrmsd_ex$TRIrmsd),##TRI srednja kvadratna greška
+  roughness = c(dmt_roughness_ex$roughness),##hrapavost terena
+  flowdir = c(dmt_flowdir_ex$flowdir))##smer toka na terenu
+
+str(lsl_points)
+
+kable(lsl_points, format = "html") %>%
+  kable_styling(bootstrap_options = c("striped", "hover")) %>%
+  scroll_box(width = "100%", height = "300px")
+
+
+```
+> Zadatak 1. Opisati atribute
+> Zadatak 2. Prikazati u Rmarkdown-u lepsi izlaz tabele (KableExtra)
+
+## Prikaz podataka
+
+```{r}
+
+
+lsl_points_sf <- sf::st_as_sf(lsl_points, coords = c("x","y"), crs = crs(dmt))
+
+ggplot(data = lsl_points_sf) + 
+  geom_sf(aes(color = lsl_code)) + 
+  theme_bw()
+```
+
+## Frekventnost podataka
+
+```{r}
+lsl_points |> dplyr::count(lsl_code) 
+```
+
+
+# Modeliranje
+
+
+## Podela podataka
+
+```{r}
+dim(lsl_points)
+
+# Izbacili NA ako ih bilo, dodali atribut ID i slozili redosled kolona tako da prvi bude ID, pa ostali.
+lsl_points <- na.omit(lsl_points) |> dplyr::mutate(ID = 1:dim(lsl_points)[1]) |> dplyr::select(ID, everything())
+
+# Od svih FALSE (1360) izabrali smo nasumicno njih 200, da bi ih uparili sa TRUE podacima, tako da imamo 200 FALSE i 175 TRUE. Na taj nacin smo napravili izbalansiran set podataka, koji cemo posle deliti na trening i test. Ostalih 1160 FALSE podataka smo ostavili za finalni test. 
+
+lsl_200_false <- lsl_points |> dplyr::filter(lsl_code == FALSE) |> dplyr::slice_sample(n = 200)
+lsl_true <- lsl_points |> dplyr::filter(lsl_code == TRUE)
+
+lsl_data <- rbind(lsl_200_false, lsl_true)
+
+"%!in%" <- Negate("%in%")
+
+# Finalni test skup
+lsl_test_data <- lsl_points |> dplyr::filter(lsl_code != "TRUE",  ID %!in% lsl_200_false$ID)
+dim(lsl_test_data)
+
+# Podela na trening i test, stratifikovano po izlaznoj promenljivoj. 
+set.seed(123)
+lsl_split <- rsample::initial_split(lsl_data, prop = 0.75, strata = lsl_code)
+lsl_train <- rsample::training(lsl_split)
+lsl_test  <-  rsample::testing(lsl_split)
+
+# Kreiranje pet foldova.
+lsl_folds <- rsample::vfold_cv(lsl_train, v = 5)
+
+
+# Pristupanje indeksima prvog folda koji se koristi za test (evaluaciju modela)
+lsl_folds$splits[[1]]$in_id
+
+```
+
+
+```{r}
+vis_dat(lsl_points)
+```
+
+
+
+## Definisanje formule
+
+Izdvojili smo nazive prediktora.
+
+```{r}
+# Izdvojili smo nazive prediktora.
+vars <- names(lsl_train)[c(2, 3, 5:12)]
+
+# Kreiranje formule  
+lsl_fun <- as.formula(paste("lsl_code", paste(vars, collapse = "+"), sep = "~"))
+lsl_fun
+```
+
+
+## Definisanje metrika
+
+```{r}
+#======== Define metrics =======================================================
+
+lsl_metrics <- yardstick::metric_set(accuracy, recall, precision)
+lsl_metrics 
+```
+
+
+## Transformacija i priprema podataka
+
+Za potrebe kreiranja modela, potrebno je pripremiti podatke. Ako koristimo knn model, on traži k najbližih suseda, po nekoj distanci. Najčešće je to Euklidska distanca u prostoru atributa. To znači da mi treba transformisemo podatke tako da svi atributi budu u istoj razmeri. To nam omogućava paket "recipes", tako što kreiramo korake transformacija naših podataka. Svaki korak počinje sa rečju "step_". Svi koraci zajedno čine objekat "recipe". 
+
+
+
+```{r results='hide'}
+#========== Definisanje recepata ===================================================
+
+lsl_rec <- recipes::recipe(lsl_fun, lsl_train) |> 
+  step_naomit(everything()) |> 
+  step_range(-lsl_code) |> # Skalira podatke na raspon od 0 do 1 (po default-u)
+  #step_center(-lsl_code) |> # Centrira podatke na srednju vrednost 0
+  #step_scale(-lsl_code) |> # Skalira podatke tako što ih deli sa standardnom devijacijom.
+  prep(retain = TRUE) # Komanda prep primenjuje recept na trening podacima koji su inace dati u receptu i racuna parametre za transformaciju podataka (mean, stdev za korake center i scale).
+
+
+# 
+# lsl_rec_prep <- recipes::prep(lsl_rec)
+
+# Komanda bake znaci da primenis recept na neke podatke i da kao izlaz dobijes sredjene podatke. Sredjene znaci da su skalirani na skalu sa srednjom vrednoscu 0 i standardnom devijacijom 1.
+lsl_train_df <- bake(lsl_rec, new_data = NULL)
+
+tree_prep <- prep(lsl_rec)
+juiced <- juice(tree_prep)
+```
+
+
+```{r}
+
+lsl_train_df %>% pivot_longer(-lsl_code) %>% 
+    ggplot() +
+    geom_histogram(aes(value, fill = lsl_code)) +
+    facet_wrap(~name)
+```
+## Priprema test skupa
+
+```{r}
+lsl_test_df <- recipes::bake(lsl_rec, new_data = lsl_test)
+```
+
+
+
+# KNN Clasifikacija
+
+## Definisanje modela
+
+Definisanje modela u okviru tidymodels okruženja počinje sa definisanjem metode, onda definišemo paket (engine), to je u ovom slučaju paket "kknn". U poslednjem koraku definiše se "mode" (klasifikacija ili regresija).
+
+```{r}
+#========== Set knn model ============================================
+
+knn_model <- 
+  nearest_neighbor(neighbors  = tune()) |> 
+  set_engine("kknn") |> 
+  set_mode("classification")
+
+```
+
+
+## Podešavanje hiperparametara
+
+Korišćenjem paketa "dials" kreiramo set vrednosti hiperparametara (u našem slučaju to je jedan parametar "neighbors"). 
+
+```{r}
+
+knn_grid <- dials::grid_regular(
+  neighbors(range = c(1, 21)),
+  levels = 11
+)
+
+```
+
+
+
+## Kreiranje objekta workflow
+
+Kreiranje objekta workflow nam omogućava da nam na jednom mestu bude i model i recept. Tako da workflow mogu da primenim na nekim podacima. 
+
+```{r}
+knn_wf <- workflow() |>
+  add_recipe(lsl_rec) |>
+  add_model(knn_model)
+
+```
+
+# Treniranje modela
+
+U ovom koraku radimo treniranje modela. Za to nam je potrebno prethodno kreiran workflow, trening podaci podeljeni u foldove (lsl_folds), grid vradnosti hiperparametara, set metrika (accuracy, recall i precision) i to je to. 
+```{r}
+grid_ctrl <-
+  control_grid(
+    save_pred = TRUE,
+    parallel_over = "everything",
+    save_workflow = TRUE
+  )
+
+
+# doParallel::registerDoParallel()
+
+knn_tune_res <- tune::tune_grid(
+  knn_wf,
+  resamples = lsl_folds,
+  grid = knn_grid,
+  metrics = lsl_metrics,
+  control = grid_ctrl
+)
+
+```
+
+## Rezultati
+
+Komanda "collect_metrics" na lepsi nacin izvuce rezultate tacnosti za svako k.  
+
+```{r}
+cv_metrics_results <- knn_tune_res |>
+  collect_metrics()
+
+cv_metrics_results |> dplyr::filter(.metric == "accuracy") |> 
+ggplot() + 
+  geom_line(aes(x = neighbors, y = mean)) + 
+  theme_bw()
+
+```
+
+
+```{r}
+knn_tune_res |>
+  collect_metrics() |>
+  dplyr::filter(.metric == "accuracy") |>
+  dplyr::select(mean, neighbors) |>
+  pivot_longer(neighbors,
+               values_to = "value",
+               names_to = "parameter"
+  ) |>
+  ggplot(aes(value, mean, color = parameter)) +
+  geom_point(show.legend = FALSE) +
+  facet_wrap(~parameter, scales = "free_x") +
+  labs(x = NULL, y = "accuracy")
+
+
+
+```
+
+
+## Izbor najboljih hiperparametara
+
+Komanda "select_best" izdvaja najbolji parametar po nekoj metrici. Mi smo uzeli "accuracy" zato sto je to najlaksa i najlogicnija mera tacnosti. Ona jednostavno govori koliko je tvoj model pogodio i TRUE i FALSE u odnosu na ukupan broj pogadjanja. 
+
+```{r}
+knn_best <- tune::select_best(knn_tune_res, "accuracy")
+
+```
+
+
+## Dodela najboljeg hiperparametra
+
+Finalize_model dodeljuje našem modelu najbolji hiperparametar ali ga još ne fituje..
+
+```{r}
+final_knn_model <- tune::finalize_model(
+  knn_model,
+  knn_best
+)
+
+```
+
+
+## Kreiranje finalnog workflow objekta
+
+Na isti način se može kreirati finalni workflow.
+
+```{r}
+final_knn_wf <- knn_wf |> finalize_workflow(knn_best)
+
+```
+
+## Performanse na test skupu
+
+"last_fit" komanda fituje model sa najboljim hiperparametrom na celom skupu trening podataka i vrši predikciju na test skupu, koristeći finalni workflow.
+
+
+```{r}
+test_prediction <- final_knn_wf |>
+  last_fit(lsl_split)
+
+test_prediction |>
+  collect_metrics()
+
+
+```
+
+## Finalno prilagođavanje i predikcije na test i trening skupovima
+
+U ovom delu koda, uradjeno je isto sto i gore sa "final_fit", samo korak po korak. Prvo sam fitovao model na trening podacima sa najboljim k (koje je sadržano u final workflow-u), a zatim sam komandom "augment" primenio tako fitovan model i na trening i na test skup. Komanda "augment" prakticno dodaje u oba seta kolonu predikcije modela. 
+
+```{r}
+
+final_wf_fit <- final_knn_wf |> 
+  fit(lsl_train)
+
+augment(final_wf_fit, new_data = lsl_train) |> 
+  accuracy(truth = lsl_code, estimate = .pred_class) # Komanda accuracy računa accuracy tako što mu saopštimo koja je kolona stvarnih vrednosti, a koja je kolona predviđanih vrednosti. 
+
+augment(final_wf_fit, new_data = lsl_test) |>
+  accuracy(truth = lsl_code, estimate = .pred_class) 
+
+
+```
+
+
+
+
+
+# Klasifikacija korišćenjem Stabla odluke
+
+```{r}
+dct_spec <- 
+    decision_tree(
+    cost_complexity = tune(),
+    tree_depth = tune()
+  ) |> 
+  set_engine("rpart") |> 
+  set_mode("classification")
+
+dct_spec
+```
+
+
+```{r}
+tree_grid <- grid_regular(cost_complexity(),
+                          tree_depth(),
+                          levels = 5)
+
+tree_grid
+
+tree_grid |> 
+  count(tree_depth)
+
+```
+
+
+```{r}
+set.seed(345)
+
+tree_wf <- workflow() |>
+  add_model(dct_spec) |>
+  add_formula(lsl_fun)
+
+tree_res <- 
+  tree_wf |> 
+  tune_grid(
+    resamples = lsl_folds,
+    grid = tree_grid
+    )
+```
+
+
+```{r}
+tree_res |> 
+  collect_metrics()
+```
+
+
+
+
+```{r}
+tree_res |>
+  collect_metrics() |>
+  mutate(tree_depth = factor(tree_depth)) |>
+  ggplot(aes(cost_complexity, mean, color = tree_depth)) +
+  geom_line(linewidth = 1.5, alpha = 0.6) +
+  geom_point(size = 2) +
+  facet_wrap(~ .metric, scales = "free", nrow = 2) +
+  scale_x_log10(labels = scales::label_number()) +
+  scale_color_viridis_d(option = "plasma", begin = .9, end = 0)
+```
+
+```{r}
+tree_res %>%
+  show_best("accuracy")
+
+best_tree <- tree_res %>%
+  select_best("accuracy")
+```
+
+
+## Konačni model
+
+```{r}
+final_wf <- 
+  tree_wf %>% 
+  finalize_workflow(best_tree)
+
+
+
+final_fit <- 
+  final_wf %>%
+  last_fit(lsl_split) 
+
+final_fit %>%
+  collect_metrics()
+
+
+final_fit %>%
+  collect_predictions() %>% 
+  roc_curve(truth = lsl_code, .pred_FALSE) %>% 
+  ggplot(aes(x = 1 - specificity, y = sensitivity)) +
+  geom_path() +
+  geom_abline(lty = 3) +
+  coord_equal() +
+  theme_bw()
+```
+
+
+## Konačno stablo
+
+```{r}
+final_tree <- extract_workflow(final_fit)
+final_tree
+```
+
+
+```{r}
+final_tree |>
+  extract_fit_engine() |>
+  rpart.plot(roundint = FALSE)
+```
+
+## Treniranje modela na trening podacima;Računanje tačnosti modela
+```{r}
+tree_final_fit <- final_tree |> 
+  fit(lsl_train)
+
+augment(tree_final_fit, new_data = lsl_train) |> 
+  accuracy(truth = lsl_code, estimate = .pred_class) # Komanda accuracy računa accuracy tako što mu saopštimo koja je kolona stvarnih vrednosti, a koja je kolona predviđanih vrednosti. 
+
+augment(tree_final_fit, new_data = lsl_test) |>
+  accuracy(truth = lsl_code, estimate = .pred_class)
+```
+
+# Random Forest
+## Definisaje modela
+```{r}
+rf_spec <- 
+  rand_forest(
+    mtry = tune(),
+    trees = 1000,
+    min_n = tune()
+  ) |> 
+  set_engine("ranger") |> 
+  set_mode("classification")
+
+rf_spec
+
+```
+## Kreiranje radnog toka za postupak podešavanja hiperparametara
+
+```{r}
+rf_tune_wf <- workflow() %>%
+  add_recipe(lsl_rec) %>%
+  add_model(rf_spec)
+
+```
+## Podešavanje hiperparametara postupkom krosvalidacije
+
+```{r}
+doParallel::registerDoParallel()
+
+set.seed(345)
+tune_res <- tune_grid(
+  rf_tune_wf,
+  resamples = lsl_folds,
+  grid = 20
+)
+
+tune_res
+```
+## Vizuelizacija rezultata podešavanja hiperparametara u odnosu na srednju vrednost metrike accuracy
+
+```{r}
+tune_res %>%
+  collect_metrics() %>%
+  filter(.metric == "accuracy") %>%
+  select(mean, min_n, mtry) %>%
+  pivot_longer(min_n:mtry,
+    values_to = "value",
+    names_to = "parameter"
+  ) %>%
+  ggplot(aes(value, mean, color = parameter)) +
+  geom_point(show.legend = FALSE) +
+  facet_wrap(~parameter, scales = "free_x") +
+  labs(x = NULL, y = "Accuracy")
+```
+
+## Definisanje grida za podešavanje hiperparametara
+```{r}
+rf_grid <- grid_regular(
+  mtry(range = c(4, 12)),
+  min_n(range = c(3, 28)),
+  levels = 5
+)
+
+rf_grid
+```
+
+## Podešavanje parametara za model
+```{r}
+set.seed(456)
+regular_res <- tune_grid(
+  rf_tune_wf,
+  resamples = lsl_folds,
+  grid = rf_grid
+)
+
+regular_res
+```
+## Računanje metrike accuracy za različite vrednosti parametara min_n i mtry i vizuelni prikaz
+```{r}
+regular_res %>%
+  collect_metrics() %>%
+  filter(.metric == "accuracy") %>%
+  mutate(min_n = factor(min_n)) %>%
+  ggplot(aes(mtry, mean, color = min_n)) +
+  geom_line(alpha = 0.5, size = 1.5) +
+  geom_point() +
+  labs(y = "accuracy")
+```
+
+## Izbor najboljeg modela
+```{r}
+best_param <- select_best(regular_res, "accuracy")
+
+final_rf <- finalize_model(
+  rf_spec,
+  best_param
+)
+
+final_rf
+```
+## Izgradnja finalnog modela;Grafik tačaka za vizuelizaciju značajnosti atributa
+```{r}
+
+final_rf %>%
+  set_engine("ranger", importance = "permutation") %>%
+  fit(lsl_code ~ .,
+    data = juice(tree_prep)
+  ) %>%
+  vip(geom = "point")
+```
+
+## Kreiranje radnog toka koji uključuje definisanje recepta za obradu podataka i dodavanje finalnog modela;Trening modela na podacima lsl_split;Rezultati tačnosti pomoću collect_metrics()
+```{r}
+rf_final_wf <- workflow() %>%
+  add_recipe(lsl_rec) %>%
+  add_model(final_rf)
+
+final_res <- final_wf %>%
+  last_fit(lsl_split)
+
+final_res %>%
+  collect_metrics()
+```
+## Fitovanje na trening podacima;Računanje tačnosti
+```{r}
+rf_final_wf_fit <- rf_final_wf |> 
+  fit(lsl_train)
+
+augment(rf_final_wf_fit, new_data = lsl_train) |> 
+  accuracy(truth = lsl_code, estimate = .pred_class) 
+
+augment(rf_final_wf_fit, new_data = lsl_test) |>
+  accuracy(truth = lsl_code, estimate = .pred_class)
+```
+## Ekstrakcija numeričkih vrednosti tačnosti radi vizuelnog poređenja
+```{r}
+accuracy_knn_df <- augment(final_wf_fit, new_data = lsl_test) |>
+  accuracy(truth = lsl_code, estimate = .pred_class)
+
+accuracy_knn <- as.numeric(accuracy_knn_df[1,3])
+print(accuracy_knn)
+
+accuracy_tree_df <- augment(tree_final_fit, new_data = lsl_test) |>
+  accuracy(truth = lsl_code, estimate = .pred_class)
+
+accuracy_tree <- as.numeric(accuracy_tree_df[1,3])
+print(accuracy_tree)
+
+accuracy_rf_df <- augment(rf_final_wf_fit, new_data = lsl_test) |>
+  accuracy(truth = lsl_code, estimate = .pred_class)
+
+accuracy_rf <- as.numeric(accuracy_rf_df[1,3])
+print(accuracy_rf)
+```
+## Vizuelno poređenje tačnosti različitih modela
+```{r}
+# Kreiranje okvira podataka
+accuracy_data <- data.frame(
+  Classifier = c("KNN", "Decision Tree", "Random Forest"),
+  Accuracy = c(accuracy_knn, accuracy_tree, accuracy_rf)
+)
+
+accuracy_data$Classifier <- factor(accuracy_data$Classifier, levels = c("KNN", "Decision Tree", "Random Forest"))
+
+# Garafički prikaz tačnosti
+accuracy_plot <- ggplot(accuracy_data, aes(x = Classifier, y = Accuracy)) +
+  geom_bar(stat = "identity", fill = "#4C72B0", width = 0.5) +
+  geom_text(aes(label = round(Accuracy, 2)), vjust = -0.5) +
+  ylim(0, max(accuracy_data$Accuracy) * 1.2) +
+  labs(title = "Classifier Accuracies",
+       x = "Classifier",
+       y = "Accuracy") +
+  theme_minimal()
+
+accuracy_plot
+```
+
+## Tabelarno poređenje tačnosti modela
+```{r}
+accuracy_table <- kable(accuracy_data, format = "html") %>%
+  kable_styling(bootstrap_options = c("striped", "hover")) %>%
+  scroll_box(width = "100%", height = "200px")
+
+accuracy_table
+
+
+
+
+```
+# Zaključak
+
+Na osnovu primene tri modela za predviđanje pojave klizišta, KNN, Stabla odluke i Random Forest modela, zaključeno je da su KNN i Random Forest modeli pokazali slične performanse u predviđanju pojave klizišta, dok je Stablo odluke imalo nešto nižu tačnost. Oba modela, KNN i Random Forest, mogu se smatrati korisnim alatima u predviđanju pojave klizišta na osnovu postignute tačnosti.
+
